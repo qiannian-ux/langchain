@@ -1,38 +1,23 @@
-from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_core.prompts import SystemMessagePromptTemplate, AIMessagePromptTemplate, HumanMessagePromptTemplate,FewShotChatMessagePromptTemplate
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_deepseek import ChatDeepSeek
 import os
 from dotenv import load_dotenv
 load_dotenv()
 api_key = os.getenv("DEEPSEEK_API_KEY")
+def generate_script(subject,video_length,temperature,api_key):
+    title_template=ChatPromptTemplate.from_messages([("human","请为这个{subject}视频主题取一个合适的标题")])
+    scripts_template=ChatPromptTemplate.from_messages(("human","""你是一个短视频赛道非常专业的博主，请根据以下标题和相关信息出一个优质吸引人的脚本。
+    视频标题：{title}，视频时长：{duration}s，生成的脚本时长要严格符合要求（误差非必要就不要有）。
+    要求开头抓住眼球，中间有干货，结尾有惊喜，视频脚本按照【开通，中间，结尾】风格，要吸引年轻用户，符合年轻用户审美。
+    脚本可以结合搜索的网络信息或者知识库，但仅供参考，对不相干内容进行忽略。"""))
+
+    model = ChatDeepSeek(model="deepseek-flash",api_key=api_key,temperature=temperature)
+    title_chain=title_template|model
+    script_chain=scripts_template|model
+    title=title_chain.invoke({"subject":subject}).content
+    scripts=script_chain.invoke({"title":title,"duration":video_length}).content
+    return title,scripts
 
 
-system_template_text = "你是一个专业的翻译，能够将{input_language}转换成{output_language},并且只会按用户要求输出翻译后的文本，绝不会有其他内容"
-system_prompt_template = SystemMessagePromptTemplate.from_template(system_template_text)
-print(system_prompt_template.input_variables)
-system_prompt = system_prompt_template.format(input_language="中文", output_language="英文")
-print(system_prompt.type)
+# print(generate_script("神探包青天", 30, 1.5, api_key))
 
-human_template_text = "文本：'{text}'。语言风格:{style}。"
-human_prompt_template = HumanMessagePromptTemplate.from_template(human_template_text)
-human_prompt = human_prompt_template.format(text="我是好人，你是狼人", style="狼人杀风格")
-
-print(human_prompt)
-
-from langchain_deepseek import ChatDeepSeek
-
-llm = ChatDeepSeek(
-    model="deepseek-flash",
-    temperature=0,
-    max_tokens=None,
-    timeout=None,
-    max_retries=2,
-    api_key=api_key
-    # 其他参数...
-)
-
-# response = llm.invoke(
-#     [system_prompt,
-#      human_prompt
-#      ]
-# )
-# print(response.content)
