@@ -6,3 +6,6 @@ vector_db/
 logs/
 .venv/
 .idea/
+cloned-deepseek/chats.json
+cloned-deepseek/uploads/
+cloned-deepseek/models/

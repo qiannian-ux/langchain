@@ -1,12 +1,26 @@
 import base64
+import datetime
+import hashlib
 import html
-import json
 import os
+import shutil
+import threading
+from time import time, sleep
 import streamlit as st
+import streamlit.components.v1 as components
+import json
 
-from utils import get_chat_response
+from streamlit.proto.ForwardMsg_pb2 import ForwardMsg
+from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+from dotenv import load_dotenv
+
 from utils_pdf_tool import qa_agent
 from langchain_classic.memory import ConversationBufferMemory
+from langchain_deepseek import ChatDeepSeek
+from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
+
+load_dotenv()
 
 ICONS = {
     "close": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"14\" height=\"14\" viewBox=\"0 0 14 14\" fill=\"none\"><path d=\"M10.6074 4.40278L8.00975 6.99973L10.6074 9.59739L9.59736 10.6074L6.9997 8.00978L4.40274 10.6074L3.3927 9.59739L5.98966 6.99973L3.3927 4.40278L4.40274 3.39273L6.9997 5.98969L9.59736 3.39273L10.6074 4.40278Z\" fill=\"currentColor\"></path></svg>",
@@ -32,7 +46,7 @@ ICONS = {
 
 
 st.set_page_config(
-    page_title="DeepSeek",
+    page_title="DeepSeek克隆",
     page_icon="🐳",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -65,7 +79,9 @@ header[data-testid="stHeader"] { display: none !important; }
   background: #F9FAFB !important;
   border-right: 1px solid #ECEEF2;
   overflow: hidden;
+  transition: width .26s cubic-bezier(.4, 0, .2, 1), min-width .26s cubic-bezier(.4, 0, .2, 1), max-width .26s cubic-bezier(.4, 0, .2, 1);
 }
+[data-testid="stSidebarContent"] { transition: opacity .18s ease .04s; }
 [data-testid="stSidebarHeader"] { display: none !important; }
 [data-testid="stSidebarContent"] { overflow: hidden !important; }
 [data-testid="stSidebarUserContent"] {
@@ -263,6 +279,55 @@ div[data-testid="element-container"]:has(.ds-newchat) + div[data-testid="element
 [data-testid="stSidebar"] div[data-testid="column"]:has(.grp-mark) button[kind="primary"]::before { transform: rotate(-90deg); }
 [data-testid="stSidebar"] div[data-testid="column"]:has(.grp-mark) button[kind="primary"] { background: transparent !important; color: #81858C !important; }
 .ds-empty { padding: 14px 10px; font-size: 13px; color: #81858C; }
+
+/* 多选模式 */
+[data-testid="stSidebar"] div[data-testid="column"]:has(.msel-mark) button {
+  width: 22px !important;
+  min-width: 22px !important;
+  height: 22px !important;
+  min-height: 22px !important;
+  padding: 0 !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  color: #81858C !important;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+}
+[data-testid="stSidebar"] div[data-testid="column"]:has(.msel-mark) button:hover { background: #ECEFF3 !important; color: #0F1115 !important; }
+[data-testid="stSidebar"] div[data-testid="column"]:has(.msel-mark) button p { display: none !important; }
+[data-testid="stSidebar"] div[data-testid="column"]:has(.msel-mark) button::before {
+  content: "";
+  width: 12px; height: 12px;
+  background-color: currentColor;
+  flex: none;
+  -webkit-mask: url("data:image/svg+xml;base64,@@MASK_list@@") center / contain no-repeat;
+  mask: url("data:image/svg+xml;base64,@@MASK_list@@") center / contain no-repeat;
+}
+[data-testid="stSidebar"] div[data-testid="column"]:has(.msel-mark.on) button { color: #4D6BFE !important; }
+[data-testid="stSidebar"] div[data-testid="column"]:has(.msel-mark.on) button::before {
+  -webkit-mask: url("data:image/svg+xml;base64,@@MASK_close@@") center / contain no-repeat;
+  mask: url("data:image/svg+xml;base64,@@MASK_close@@") center / contain no-repeat;
+}
+[data-testid="stSidebar"] div[data-testid="stCheckbox"] { margin: 0 0 2px 0 !important; padding: 0 0 0 6px !important; }
+[data-testid="stSidebar"] div[data-testid="stCheckbox"] label { min-height: 36px !important; }
+[data-testid="stSidebar"] div[data-testid="stCheckbox"] p { font-size: 14px !important; color: #0F1115 !important; }
+[data-testid="stSidebar"] div[data-testid="stCheckbox"] div[data-baseweb="checkbox"] div:first-child { border-radius: 50% !important; }
+[data-testid="stSidebar"] div[data-testid="stHorizontalBlock"]:has(.msel-bar) {
+  background: #F7F8FA !important;
+  border-radius: 10px !important;
+  padding: 4px 6px !important;
+  gap: 4px !important;
+  margin-top: 6px !important;
+}
+[data-testid="stSidebar"] div[data-testid="stHorizontalBlock"]:has(.msel-bar) button {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+[data-testid="stSidebar"] div[data-testid="column"]:has(.msel-del) button p { color: #D93026 !important; }
 
 /* 侧栏搜索框 */
 [data-testid="stSidebar"] div[data-testid="stTextInput"] { margin: 0 0 8px 0 !important; padding: 0 !important; width: 100% !important; max-width: 100% !important; box-sizing: border-box !important; }
@@ -538,6 +603,17 @@ div[data-testid="stVerticalBlock"] { gap: 0 !important; }
   max-width: 72%; font-size: 16px; line-height: 1.75; color: #0F1115;
   white-space: pre-wrap; word-break: break-word;
 }
+.ds-msg-file {
+  display: inline-flex; align-items: center; gap: 8px;
+  background: #fff; border: 1px solid #DDE3EA; border-radius: 10px;
+  padding: 6px 10px; margin-bottom: 8px; max-width: 100%; box-sizing: border-box;
+}
+.ds-msg-file svg { width: 22px; height: 22px; flex: none; display: block; }
+.ds-msg-file .fname {
+  font-size: 13px; font-weight: 500; color: #0F1115; line-height: 1.4;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ds-msg-file .fmeta { font-size: 12px; color: #81858C; line-height: 1.4; white-space: nowrap; margin-left: 4px; }
 
 /* 助手正文 */
 [data-testid="stMarkdownContainer"] p,
@@ -601,6 +677,8 @@ div[data-testid="column"]:has(.act-speak) button::before { content: ""; width: 1
 div[data-testid="column"]:has(.act-share2) button::before { content: ""; width: 16px; height: 16px; background-color: currentColor;
   -webkit-mask: url("data:image/svg+xml;base64,@@MASK_share2@@") center / contain no-repeat;
   mask: url("data:image/svg+xml;base64,@@MASK_share2@@") center / contain no-repeat; }
+div[data-testid="column"]:has(.act-mark.act-thumbup.on) button::before,
+div[data-testid="column"]:has(.act-mark.act-thumbdown.on) button::before { background-color: #4D6BFE !important; }
 div[data-testid="column"]:has(.act-more) button::before { content: ""; width: 16px; height: 16px; background-color: currentColor;
   -webkit-mask: url("data:image/svg+xml;base64,@@MASK_more@@") center / contain no-repeat;
   mask: url("data:image/svg+xml;base64,@@MASK_more@@") center / contain no-repeat; }
@@ -610,7 +688,7 @@ div[data-testid="stHorizontalBlock"]:has(.chip-row) {
   position: fixed !important;
   left: calc(max(calc(50vw + var(--ds-sb, 130px) - 324px), calc(var(--ds-sb, 130px) * 2)) + 13px) !important;
   bottom: 52px !important;
-  z-index: 100002 !important;
+  z-index: 100008 !important;
   width: auto !important;
   gap: 8px !important;
   margin: 0 !important;
@@ -669,7 +747,7 @@ div[data-testid="column"]:has(.chip-search) button::before { content: ""; width:
   position: fixed;
   right: calc(max(50vw - var(--ds-sb, 130px) - 324px, 0px) + 65px);
   bottom: 57px;
-  z-index: 100002;
+  z-index: 100008;
   width: 24px; height: 24px;
   display: flex; align-items: center; justify-content: center;
   color: #0F1115;
@@ -887,6 +965,89 @@ button[data-testid="stChatInputSubmitButton"]::before {
   -webkit-mask: url("data:image/svg+xml;base64,@@MASK_send@@") center / contain no-repeat;
   mask: url("data:image/svg+xml;base64,@@MASK_send@@") center / contain no-repeat;
 }
+/* ---------- 局部刷新：输入框钉底 + 侧栏/浮层过渡 ---------- */
+.ds-bottombar {
+  position: fixed;
+  left: calc(var(--ds-sb, 130px) * 2);
+  right: 0;
+  bottom: 0;
+  height: 180px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, #FFFFFF 40%);
+  pointer-events: none;
+  z-index: 100000;
+  transition: left .26s cubic-bezier(.4, 0, .2, 1);
+}
+[data-testid="stChatInput"] {
+  position: fixed !important;
+  left: calc(50vw + var(--ds-sb, 130px)) !important;
+  transform: translateX(-50%) !important;
+  bottom: 42px !important;
+  width: min(648px, calc(100vw - var(--ds-sb, 130px) * 2 - 32px)) !important;
+  max-width: none !important;
+  z-index: 100005 !important;
+  transition: left .26s cubic-bezier(.4, 0, .2, 1), width .26s cubic-bezier(.4, 0, .2, 1);
+}
+div[data-testid="stHorizontalBlock"]:has(.chip-row),
+.ds-clip, [data-testid="stFileUploader"], .ds-file-chip, .ds-disc,
+div[data-testid="element-container"]:has(.file-x-mark) + div[data-testid="element-container"] button {
+  transition: left .26s cubic-bezier(.4, 0, .2, 1), right .26s cubic-bezier(.4, 0, .2, 1);
+}
+
+/* ---------- 复制按钮与用量面板 ---------- */
+div[data-testid="stHorizontalBlock"]:has(.act-row) { position: relative; }
+.ds-copybtn {
+  width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 8px; color: #5C6068; cursor: pointer; line-height: 0;
+}
+.ds-copybtn svg { width: 16px; height: 16px; }
+.ds-copybtn:hover { background: #F2F3F5; color: #0F1115; }
+.ds-copybtn.ok { color: #4D6BFE; }
+.ds-copybtn.playing { color: #4D6BFE; }
+div[data-testid="stHorizontalBlock"]:has(.act-row) div[data-testid="stMarkdownContainer"]:has(.ds-copybtn),
+div[data-testid="stHorizontalBlock"]:has(.act-row) div[data-testid="stMarkdownContainer"]:has(.ds-usage) {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  height: 28px !important;
+  min-height: 28px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.act-row) div[data-testid="stMarkdownContainer"]:not(:has(.ds-copybtn)):not(:has(.ds-usage)) {
+  height: 0 !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.act-row) div[data-testid="stVerticalBlock"] > div { margin: 0 !important; }
+.ds-usage { position: relative; display: inline-flex; }
+.ds-usage > summary {
+  list-style: none; width: 28px; height: 28px; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: #8E9094; cursor: pointer; outline: none;
+}
+.ds-usage > summary::-webkit-details-marker { display: none; }
+.ds-usage > summary svg { width: 16px; height: 16px; }
+.ds-usage > summary:hover, .ds-usage[open] > summary { background: #F2F3F5; }
+.ds-usage .p {
+  position: absolute; left: 0; top: 36px;
+  width: 322px; max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 200px); overflow-y: auto;
+  background: #fff; border-radius: 14px; padding: 16px 18px 14px;
+  box-shadow: 0 8px 32px rgba(15, 17, 21, .16), 0 0 0 1px rgba(15, 17, 21, .04);
+  z-index: 100030; font-size: 13px; color: #0F1115; text-align: left;
+}
+.ds-usage .h { display: flex; align-items: center; justify-content: space-between; font-size: 15px; }
+.ds-usage .h .t { font-weight: 500; }
+.ds-usage .h .m { font-weight: 600; }
+.ds-usage .sub { margin-top: 6px; font-size: 12px; color: #8E9094; }
+.ds-usage .note { margin: 10px 0 0; padding: 7px 10px; border-radius: 8px; background: #F5F6F8; color: #8E9094; font-size: 12px; }
+.ds-usage .b { margin-top: 14px; padding-top: 12px; border-top: 1px solid #EFF0F2; }
+.ds-usage .bt { font-size: 12px; color: #5C6068; margin-bottom: 6px; }
+.ds-usage .br { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; color: #5C6068; font-size: 12px; }
+.ds-usage .br span:last-child { color: #0F1115; }
+.ds-usage .foot { margin-top: 14px; padding-top: 12px; border-top: 1px solid #EFF0F2; font-size: 12px; color: #8E9094; text-align: center; }
+
 [data-testid="InputInstructions"] { display: none !important; }
 """
 
@@ -905,39 +1066,317 @@ USER_ROW = (
     '<div class="ds-user"><div class="ds-ava">我</div>'
     '<div class="ds-uname">未登录</div></div>'
 )
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
+os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-def generate_reply(history):
-    """后端接入点。history: [{"role": "user"|"assistant", "content": str}, ...]
+SYSTEM_PROMPT = (
+    "你是 DeepSeek 风格的通用助手，用中文回答，准确、简洁、先给结论。"
+    "不要在回复末尾附加「收到的问题」「深度思考」「智能搜索」这类字段，也不要复述用户的问题。"
+)
 
-    返回字符串 → 整段渲染；返回生成器 → 流式渲染（逐块 yield 文本）。
-    深度思考 / 智能搜索的开关状态在 st.session_state.think / .search 里，
-    API Key 在 st.session_state.api_key 里（默认取环境变量 DEEPSEEK_API_KEY）。
-    """
-    memory = ConversationBufferMemory(return_messages=True)
-    for m in history[:-1]:
-        if m["role"] == "user":
-            memory.chat_memory.add_user_message(m["content"])
-        else:
-            memory.chat_memory.add_ai_message(m["content"])
-    last = next((m["content"] for m in reversed(history) if m["role"] == "user"), "")
-    if uploaded_file:
-        response=qa_agent(st.session_state.api_key,memory=memory,uploaded_file=uploaded_file,question=last)
-    else:
-        response = get_chat_response(prompt=last, memory=memory, deepseek_api_key=st.session_state.api_key)
-    return (
-        f"{response}\n\n"
-        f"- 收到的问题：**{last}**\n"
-        f"- 深度思考：`{st.session_state.think}`　智能搜索：`{st.session_state.search}`"
+THINK_STYLE = (
+    "<style>"
+    ".ds-think{margin:4px 0 10px;font-size:13px;color:#8E9094;}"
+    ".ds-think>summary{cursor:pointer;outline:none;list-style:none;"
+    "display:inline-flex;align-items:center;gap:6px;padding:2px 0;user-select:none;}"
+    ".ds-think>summary::-webkit-details-marker{display:none;}"
+    ".ds-think>summary::before{content:\"▸\";font-size:11px;transition:transform .15s;}"
+    ".ds-think[open]>summary::before{transform:rotate(90deg);}"
+    ".ds-think-body{margin:6px 0 0 4px;padding:10px 12px;border-left:2px solid #E6EFFF;"
+    "white-space:pre-wrap;word-break:break-word;line-height:1.75;color:#80868F;}"
+    "</style>"
+)
+
+st.markdown(THINK_STYLE, unsafe_allow_html=True)
+
+
+def build_llm(thinking, api_key, search=False):
+    extra = {"thinking": {"type": "enabled" if thinking else "disabled"}}
+    if search:
+        extra["tools"] = [
+            {"type": "deepseek_web_search", "name": "deepseek_web_search"},
+            {"type": "deepseek_read_url", "name": "deepseek_read_url"},
+        ]
+    return ChatDeepSeek(
+        model="deepseek-flash",
+        api_key=(api_key or None),
+        extra_body=extra,
+        stream_usage=True,
     )
+
+
+def build_messages(history, keep=20):
+    msgs = [SystemMessage(content=SYSTEM_PROMPT)]
+    for m in history[-keep:]:
+        if m["role"] == "user":
+            msgs.append(HumanMessage(content=m["content"]))
+        elif m["role"] == "assistant":
+            msgs.append(AIMessage(content=m["content"]))
+    return msgs
+
+
+def _reasoning_of(chunk):
+    rc = chunk.additional_kwargs.get("reasoning_content")
+    if not rc:
+        rc = (chunk.response_metadata or {}).get("reasoning_content")
+    return rc or ""
+
+
+def _stream_llm(history, thinking, api_key, search=False):
+    llm = build_llm(thinking, api_key, search)
+    for chunk in llm.stream(build_messages(history)):
+        rc = _reasoning_of(chunk)
+        if rc:
+            yield "reasoning", rc
+        if chunk.content:
+            yield "answer", chunk.content
+        um = chunk.usage_metadata
+        if um:
+            yield "usage", dict(um)
+
+
+@st.cache_resource
+def job_store():
+    return {}
+
+
+def _run_job(job, history, thinking, search, api_key, pdf_path, question):
+    job["beat"] = time()
+    limit = 600 if pdf_path else 60
+
+    def watch():
+        while job.get("status") == "running":
+            if time() - job.get("beat", 0) > limit:
+                job["error"] = job.get("error") or "上游长时间没有返回内容，已中断，检查网络或稍后重试"
+                job["status"] = "done"
+                return
+            sleep(2)
+
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        if pdf_path:
+            job["phase"] = "pdf"
+            memory = ConversationBufferMemory(return_messages=True)
+            for m in history[:-1]:
+                if m["role"] == "user":
+                    memory.chat_memory.add_user_message(m["content"])
+                else:
+                    memory.chat_memory.add_ai_message(m["content"])
+            text = qa_agent(api_key, memory=memory, pdf_path=pdf_path, question=question)
+            job["answer"] += str(text)
+        else:
+            for kind, piece in _stream_llm(history, thinking, api_key, search):
+                job["beat"] = time()
+                if kind == "usage":
+                    job["usage"] = {
+                        "input": piece.get("input_tokens") or 0,
+                        "hit": (piece.get("input_token_details") or {}).get("cache_read") or 0,
+                        "output": piece.get("output_tokens") or 0,
+                        "reasoning": (piece.get("output_token_details") or {}).get("reasoning") or 0,
+                        "total": piece.get("total_tokens") or 0,
+                        "ts": time(),
+                    }
+                else:
+                    job[kind] += piece
+    except Exception as e:
+        job["error"] = str(e)
+    finally:
+        job["status"] = "done"
 
 
 STORE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chats.json")
 
 
+def default_chats():
+    return [{"id": 1, "title": "新的对话", "messages": []}], 1
+
+
+def write_store(chats, current):
+    tmp = STORE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"current": current, "chats": chats}, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, STORE_FILE)
+
+
 def save_chats():
-    data = {"current": st.session_state.current, "chats": st.session_state.chats}
-    with open(STORE_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    write_store(st.session_state.chats, st.session_state.current)
+
+
+def _safe_name(name):
+    keep = "".join(ch for ch in name if ch.isalnum() or ch in "._-()（） ")
+    keep = keep.strip() or "file.pdf"
+    return keep[-80:]
+
+
+def attachment_path(chat):
+    att = chat.get("attachment") or {}
+    path = att.get("path")
+    if path and os.path.exists(path):
+        return path
+    return None
+
+
+def save_attachment(chat, upfile):
+    data = upfile.getvalue()
+    digest = hashlib.sha1(data).hexdigest()[:10]
+    old = chat.get("attachment") or {}
+    if old.get("sha1") == digest and attachment_path(chat):
+        return old
+    folder = os.path.join(UPLOAD_DIR, f"chat_{chat['id']}")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{digest}_{_safe_name(upfile.name)}")
+    if not os.path.exists(path):
+        with open(path, "wb") as f:
+            f.write(data)
+    old_path = old.get("path")
+    if old_path and old_path != path:
+        try:
+            os.remove(old_path)
+        except OSError:
+            pass
+    chat["attachment"] = {
+        "name": upfile.name,
+        "path": path,
+        "size": len(data),
+        "sha1": digest,
+        "saved": time(),
+    }
+    save_chats()
+    return chat["attachment"]
+
+
+def drop_attachment(chat):
+    att = chat.get("attachment") or {}
+    if att.get("path"):
+        try:
+            os.remove(att["path"])
+        except OSError:
+            pass
+    chat.pop("attachment", None)
+    st.session_state.pop(f"uploader_{chat['id']}", None)
+    st.session_state.scroll_bottom = True
+    save_chats()
+
+
+def first_use_attachment(chat):
+    att = chat.get("attachment") or {}
+    sha = att.get("sha1")
+    if not sha:
+        return None
+    for m in chat.get("messages") or []:
+        if m.get("role") == "user" and (m.get("attachment") or {}).get("sha1") == sha:
+            return None
+    return att
+
+
+def start_job(chat, messages, api_key):
+    store = job_store()
+    last = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+    pdf_path = attachment_path(chat)
+    store[chat["id"]] = {
+        "status": "running",
+        "phase": "pdf" if pdf_path else "chat",
+        "reasoning": "",
+        "answer": "",
+        "error": "",
+        "start": time(),
+        "usage": None,
+    }
+    threading.Thread(
+        target=_run_job,
+        args=(
+            store[chat["id"]],
+            [dict(m) for m in messages],
+            bool(st.session_state.think),
+            bool(st.session_state.search),
+            api_key,
+            pdf_path,
+            last,
+        ),
+        daemon=True,
+    ).start()
+
+
+SCROLL_JS = (
+    "<script>(function(){"
+    "var d=window.parent.document;"
+    "var els=[d.querySelector('[data-testid=\"stAppViewContainer\"]'),"
+    "d.querySelector('[data-testid=\"stMain\"]'),d.scrollingElement,d.body];"
+    "for(var i=0;i<els.length;i++){var el=els[i];"
+    "if(el&&el.scrollHeight>el.clientHeight+2){el.scrollTop=el.scrollHeight;}}"
+    "try{window.parent.scrollTo(0,d.body.scrollHeight);}catch(e){}"
+    "})();</script>"
+)
+
+
+def scroll_bottom():
+    components.html(SCROLL_JS, height=0, width=0)
+
+
+def stream_job(chat, messages):
+    store = job_store()
+    job = store.get(chat["id"])
+    if not job:
+        return False
+    think_ph = st.empty()
+    ans_ph = st.empty()
+    err_ph = st.empty()
+    sc_ph = st.empty()
+    last_sc = 0.0
+    while True:
+        running = job.get("status") == "running"
+        if job.get("reasoning"):
+            think_ph.markdown(
+                '<div class="ds-think"><div class="ds-think-body">%s</div></div>'
+                % html.escape(job["reasoning"]),
+                unsafe_allow_html=True,
+            )
+        else:
+            think_ph.empty()
+        if job.get("answer"):
+            ans_ph.markdown(job["answer"] + (" ▌" if running else ""))
+        elif running:
+            ans_ph.markdown("正在解析文档…" if job.get("phase") == "pdf" else "▌")
+        else:
+            ans_ph.empty()
+        err = job.get("error") or ""
+        if err:
+            err_ph.markdown("> 请求失败：" + err)
+        if not running:
+            break
+        if time() - last_sc >= 1.0:
+            last_sc = time()
+            with sc_ph:
+                scroll_bottom()
+        sleep(0.08)
+    content = (job.get("answer") or "").strip()
+    if not content and job.get("error"):
+        content = "> 请求失败：" + job["error"]
+    appended = False
+    if content or (job.get("reasoning") or "").strip():
+        messages.append(
+            {
+                "role": "assistant",
+                "content": content,
+                "reasoning": job.get("reasoning", ""),
+                "usage": job.get("usage"),
+            }
+        )
+        appended = True
+    save_chats()
+    store.pop(chat["id"], None)
+    st.session_state.scroll_bottom = True
+    _ctx = get_script_run_ctx()
+    if _ctx and _ctx.fragment_ids_this_run:
+        st.rerun(scope="fragment")
+    think_ph.empty()
+    ans_ph.empty()
+    err_ph.empty()
+    sc_ph.empty()
+    if appended:
+        render_assistant(chat, len(messages) - 1, messages[-1], store)
+    return True
 
 
 def load_chats():
@@ -945,6 +1384,13 @@ def load_chats():
         with open(STORE_FILE, encoding="utf-8") as f:
             data = json.load(f)
         chats = data.get("chats") or []
+        for _c in chats:
+            _msgs = _c.get("messages") or []
+            _c["messages"] = [
+                _m
+                for _m in _msgs
+                if (_m.get("content") or "").strip() or (_m.get("reasoning") or "").strip()
+            ]
         if chats:
             current = data.get("current")
             if current not in [c.get("id") for c in chats]:
@@ -952,7 +1398,12 @@ def load_chats():
             return chats, current
     except Exception:
         pass
-    return [{"id": 1, "title": "新的对话", "messages": []}], 1
+    chats, current = default_chats()
+    try:
+        write_store(chats, current)
+    except OSError:
+        pass
+    return chats, current
 
 
 if "chats" not in st.session_state:
@@ -962,13 +1413,14 @@ if "chats" not in st.session_state:
     st.session_state.next_id = max(c["id"] for c in _chats) + 1
     st.session_state.think = False
     st.session_state.search = False
-    st.session_state.pending = False
 for _k, _v in {
     "sidebar_open": True,
     "side_searching": False,
     "group_open": True,
+    "msel_on": False,
     "menu_open": False,
     "settings_open": False,
+    "scroll_bottom": False,
     "api_key": os.getenv("DEEPSEEK_API_KEY", ""),
 }.items():
     if _k not in st.session_state:
@@ -980,7 +1432,7 @@ if not st.session_state.sidebar_open:
     _extra_css.append(
         "[data-testid='stSidebar']{width:0!important;min-width:0!important;max-width:0!important;"
         "border-right:none!important;overflow:hidden!important;}"
-        "[data-testid='stSidebarContent']{display:none!important;}"
+        "[data-testid='stSidebarContent']{opacity:0!important;pointer-events:none!important;}"
     )
 _extra_css.append("</style>")
 st.markdown("".join(_extra_css), unsafe_allow_html=True)
@@ -1064,20 +1516,25 @@ with st.sidebar:
                     st.session_state.next_id += 1
                     st.session_state.chats.append({"id": new_id, "title": "新的对话", "messages": []})
                     st.session_state.current = new_id
+                    st.session_state.scroll_bottom = True
                     save_chats()
                 st.rerun()
 
+            _msel = st.session_state.msel_on
             _grp = st.columns([6, 1], gap="small")
             with _grp[0]:
-                st.markdown('<div class="ds-group-label">今天</div>', unsafe_allow_html=True)
+                if _msel:
+                    _nsel = sum(1 for c in st.session_state.chats if st.session_state.get(f"sel_{c['id']}"))
+                    st.markdown(f'<div class="ds-group-label">已选择 {_nsel} 个对话</div>', unsafe_allow_html=True)
+                else:
+                    st.markdown('<div class="ds-group-label">今天</div>', unsafe_allow_html=True)
             with _grp[1]:
-                st.markdown('<div class="grp-mark"></div>', unsafe_allow_html=True)
-                if st.button(
-                    "折叠分组",
-                    key="grp_toggle",
-                    type="primary" if not st.session_state.group_open else "secondary",
-                ):
-                    st.session_state.group_open = not st.session_state.group_open
+                st.markdown('<div class="msel-mark%s"></div>' % (" on" if _msel else ""), unsafe_allow_html=True)
+                if st.button("多选", key="msel_toggle"):
+                    st.session_state.msel_on = not _msel
+                    if _msel:
+                        for c in st.session_state.chats:
+                            st.session_state.pop(f"sel_{c['id']}", None)
                     st.rerun()
 
         chats_all = list(reversed(st.session_state.chats))
@@ -1088,6 +1545,9 @@ with st.sidebar:
             shown = chats_all if st.session_state.group_open else []
 
         for c in shown:
+            if st.session_state.msel_on:
+                st.checkbox(c["title"], key=f"sel_{c['id']}")
+                continue
             active = c["id"] == st.session_state.current
             if st.button(
                 c["title"],
@@ -1097,6 +1557,33 @@ with st.sidebar:
             ):
                 if not active:
                     st.session_state.current = c["id"]
+                    st.session_state.scroll_bottom = True
+                    save_chats()
+                    st.rerun()
+
+        if st.session_state.msel_on:
+            _picked = [c for c in st.session_state.chats if st.session_state.get(f"sel_{c['id']}")]
+            _pids = [c["id"] for c in _picked]
+            _bar = st.columns(2, gap="small")
+            with _bar[0]:
+                st.markdown('<div class="msel-bar"></div>', unsafe_allow_html=True)
+                if st.button("置顶", key="msel_pin", use_container_width=True):
+                    st.session_state.chats = [c for c in st.session_state.chats if c["id"] not in _pids] + _picked
+                    save_chats()
+                    st.rerun()
+            with _bar[1]:
+                st.markdown('<div class="msel-del"></div>', unsafe_allow_html=True)
+                if st.button("删除", key="msel_del", use_container_width=True):
+                    st.session_state.chats = [c for c in st.session_state.chats if c["id"] not in _pids]
+                    for _cid in _pids:
+                        st.session_state.pop(f"sel_{_cid}", None)
+                        shutil.rmtree(os.path.join(UPLOAD_DIR, f"chat_{_cid}"), ignore_errors=True)
+                    if not st.session_state.chats:
+                        st.session_state.chats = [{"id": st.session_state.next_id, "title": "新的对话", "messages": []}]
+                        st.session_state.next_id += 1
+                    if st.session_state.current in _pids:
+                        st.session_state.current = st.session_state.chats[-1]["id"]
+                    st.session_state.msel_on = False
                     save_chats()
                     st.rerun()
 
@@ -1125,6 +1612,19 @@ with st.sidebar:
 chat = current_chat()
 messages = chat["messages"]
 
+if chat.get("attachment") and not attachment_path(chat):
+    chat.pop("attachment", None)
+
+uploaded_file = st.file_uploader(
+    "上传文件",
+    key=f"uploader_{chat['id']}",
+    type=["pdf"],
+    label_visibility="collapsed",
+)
+if uploaded_file is not None:
+    save_attachment(chat, uploaded_file)
+
+
 if not st.session_state.sidebar_open:
     st.markdown('<div class="ds-expand-mark"></div>', unsafe_allow_html=True)
     if st.button("展开侧边栏", key="side_expand"):
@@ -1140,143 +1640,447 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-if not messages:
-    st.markdown(
-        '<div class="ds-welcome">'
-        f"{ICONS['whale']}"
-        "<h1>我是 DeepSeek，很高兴见到你！</h1>"
-        "<p>有什么可以帮你的吗？</p>"
-        "</div>",
-        unsafe_allow_html=True,
-    )
-
 ACTIONS = [
     ("copy", "复制", True),
     ("regen", "重新生成", False),
-    ("thumbup", "赞同", True),
-    ("thumbdown", "不赞同", True),
+    ("thumbup", "赞同", False),
+    ("thumbdown", "不赞同", False),
     ("speak", "朗读", True),
-    ("share2", "分享", True),
-    ("more", "更多", True),
 ]
 
-regen_clicked = False
-
-for idx, m in enumerate(messages):
-    if m["role"] == "user":
-        st.markdown(
-            '<div class="ds-umsg"><div>%s</div></div>' % html.escape(m["content"]),
-            unsafe_allow_html=True,
-        )
-        continue
-
-    st.markdown(m["content"])
-    is_last = idx == len(messages) - 1
-    cols = st.columns(7)
-    for col, (name, label, placeholder) in zip(cols, ACTIONS):
-        with col:
-            st.markdown(f'<div class="act-mark act-row act-{name}"></div>', unsafe_allow_html=True)
-            disabled = placeholder or (name == "regen" and not is_last)
-            hit = st.button(label, key=f"act_{idx}_{name}", disabled=disabled)
-            if name == "regen" and hit and is_last:
-                regen_clicked = True
-
-if regen_clicked:
-    messages.pop()
-    save_chats()
-    st.session_state.pending = True
-    st.rerun()
-
-if st.session_state.pending and messages and messages[-1]["role"] == "user":
-    st.session_state.pending = False
-    reply = generate_reply(messages)
-    placeholder = st.empty()
-    if isinstance(reply, str):
-        placeholder.markdown(reply)
-        text = reply
-    else:
-        buffer = ""
-        for piece in reply:
-            buffer += piece
-            placeholder.markdown(buffer + " ▌")
-        placeholder.markdown(buffer)
-        text = buffer
-    messages.append({"role": "assistant", "content": text})
-    save_chats()
-    st.rerun()
-
-st.markdown('<div class="ds-disc">内容由 AI 生成，请仔细甄别</div>', unsafe_allow_html=True)
-
-chip_left, chip_right = st.columns(2)
-with chip_left:
-    st.markdown('<div class="chip-row chip-think"></div>', unsafe_allow_html=True)
-    if st.button("深度思考", key="chip_think", type="primary" if st.session_state.think else "secondary"):
-        st.session_state.think = not st.session_state.think
-        st.rerun()
-with chip_right:
-    st.markdown('<div class="chip-search"></div>', unsafe_allow_html=True)
-    if st.button("智能搜索", key="chip_search", type="primary" if st.session_state.search else "secondary"):
-        st.session_state.search = not st.session_state.search
-        st.rerun()
-
-st.markdown(f'<div class="ds-clip">{ICONS["clip"]}</div>', unsafe_allow_html=True)
-
-st.markdown('<div class="upload-mark"></div>', unsafe_allow_html=True)
-uploaded_file = st.file_uploader(
-    "上传文件",
-    key="uploader",
-    type=["pdf"],
-    label_visibility="collapsed",
+DOC_ICON = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28" fill="none">'
+    '<path d="M8.48924 28H19.5108C21.6479 28 22.7165 28 23.5594 27.6509C24.6833 27.1853 25.5762 26.2924 26.0417 25.1685C26.3909 24.3256 26.3909 23.257 26.3909 21.1199V8.79443C26.3909 8.32877 26.3909 8.09593 26.3471 7.87507C26.2887 7.58058 26.173 7.30042 26.0067 7.05048C25.882 6.86303 25.7177 6.69799 25.3893 6.36792L20.0611 1.01354C19.7304 0.681235 19.5651 0.515081 19.3769 0.38885C19.126 0.220541 18.8443 0.103463 18.5481 0.0443412C18.3259 0 18.0915 0 17.6226 0H8.48924C6.35209 0 5.28351 0 4.4406 0.349145C3.31672 0.814671 2.4238 1.70759 1.95828 2.83147C1.60913 3.67438 1.60913 4.74296 1.60913 6.88011V21.1199C1.60913 23.257 1.60913 24.3256 1.95828 25.1685C2.4238 26.2924 3.31672 27.1853 4.4406 27.6509C5.28351 28 6.35209 28 8.48924 28Z" fill="#418CFF"/>'
+    '<path d="M26.3909 7.37445L19.0525 0V3.77445C19.0525 4.89271 19.0525 5.45184 19.2352 5.89289C19.4788 6.48096 19.946 6.94818 20.5341 7.19176C20.9751 7.37445 21.5342 7.37445 22.6525 7.37445H26.3909Z" fill="white" fill-opacity=".7"/>'
+    '<path d="M8.10132 12.6846H19.8948" stroke="white" stroke-width="1.6"/>'
+    '<path d="M8.10132 16.4688H19.8948" stroke="white" stroke-width="1.6"/>'
+    '<path d="M8.10132 20.252H16.0199" stroke="white" stroke-width="1.6"/>'
+    '</svg>'
 )
 
 
-def _clear_upload():
-    st.session_state.pop("uploader", None)
+def size_text(num):
+    num = num or 0
+    if num < 1024:
+        return f"{num}B"
+    if num < 1024 * 1024:
+        return f"{num / 1024:.2f}KB"
+    return f"{num / 1024 / 1024:.2f}MB"
 
 
-if uploaded_file is not None:
-    st.markdown(
-        '<style>'
-        '[data-testid="stChatInput"]{height:188px!important;min-height:188px!important;}'
-        'textarea[data-testid="stChatInputTextArea"]{height:130px!important;min-height:130px!important;padding-top:76px!important;}'
-        '</style>',
-        unsafe_allow_html=True,
+def msg_file_html(att):
+    name = att.get("name") or "文档.pdf"
+    ext = name.rsplit(".", 1)[-1].upper() if "." in name else "FILE"
+    return (
+        '<div class="ds-msg-file">'
+        f"{DOC_ICON}"
+        f'<div class="fname">{html.escape(name)}</div>'
+        f'<div class="fmeta">{ext} {size_text(att.get("size"))}</div>'
+        "</div>"
     )
-    _size_num = uploaded_file.size
-    if _size_num < 1024:
-        _size_text = f"{_size_num}B"
-    elif _size_num < 1024 * 1024:
-        _size_text = f"{_size_num / 1024:.2f}KB"
-    else:
-        _size_text = f"{_size_num / 1024 / 1024:.2f}MB"
-    _ext = uploaded_file.name.rsplit(".", 1)[-1].upper() if "." in uploaded_file.name else "FILE"
-    _doc_icon = (
-        '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28" fill="none">'
-        '<path d="M8.48924 28H19.5108C21.6479 28 22.7165 28 23.5594 27.6509C24.6833 27.1853 25.5762 26.2924 26.0417 25.1685C26.3909 24.3256 26.3909 23.257 26.3909 21.1199V8.79443C26.3909 8.32877 26.3909 8.09593 26.3471 7.87507C26.2887 7.58058 26.173 7.30042 26.0067 7.05048C25.882 6.86303 25.7177 6.69799 25.3893 6.36792L20.0611 1.01354C19.7304 0.681235 19.5651 0.515081 19.3769 0.38885C19.126 0.220541 18.8443 0.103463 18.5481 0.0443412C18.3259 0 18.0915 0 17.6226 0H8.48924C6.35209 0 5.28351 0 4.4406 0.349145C3.31672 0.814671 2.4238 1.70759 1.95828 2.83147C1.60913 3.67438 1.60913 4.74296 1.60913 6.88011V21.1199C1.60913 23.257 1.60913 24.3256 1.95828 25.1685C2.4238 26.2924 3.31672 27.1853 4.4406 27.6509C5.28351 28 6.35209 28 8.48924 28Z" fill="#418CFF"/>'
-        '<path d="M26.3909 7.37445L19.0525 0V3.77445C19.0525 4.89271 19.0525 5.45184 19.2352 5.89289C19.4788 6.48096 19.946 6.94818 20.5341 7.19176C20.9751 7.37445 21.5342 7.37445 22.6525 7.37445H26.3909Z" fill="white" fill-opacity=".7"/>'
-        '<path d="M8.10132 12.6846H19.8948" stroke="white" stroke-width="1.6"/>'
-        '<path d="M8.10132 16.4688H19.8948" stroke="white" stroke-width="1.6"/>'
-        '<path d="M8.10132 20.252H16.0199" stroke="white" stroke-width="1.6"/>'
-        '</svg>'
-    )
-    st.markdown(
-        '<div class="ds-file-chip">'
-        f'<div class="ico">{_doc_icon}</div>'
-        '<div class="txt">'
-        f'<div class="name">{html.escape(uploaded_file.name)}</div>'
-        f'<div class="meta">{_ext} {_size_text}</div>'
-        '</div>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
-    st.markdown('<div class="file-x-mark"></div>', unsafe_allow_html=True)
-    st.button("关闭", key="remove_upload", on_click=_clear_upload)
 
-prompt = st.chat_input("给 DeepSeek 发送消息")
-if prompt:
-    messages.append({"role": "user", "content": prompt})
-    if chat["title"] == "新的对话":
-        chat["title"] = (prompt.strip().replace("\n", " ")[:16] or "新的对话")
+
+PRICES = {
+    "peak": {"hit": 0.04, "miss": 2.0, "out": 8.0},
+    "off": {"hit": 0.02, "miss": 1.0, "out": 4.0},
+}
+CONTEXT_LIMIT = 1_000_000
+
+
+def is_peak(ts=None):
+    t = datetime.datetime.fromtimestamp(ts or time())
+    return t.weekday() < 5 and (9 <= t.hour < 12 or 14 <= t.hour < 18)
+
+
+def _money(val):
+    return f"{val:.7f}".rstrip("0").rstrip(".")
+
+
+def _usage_block(usage):
+    if not usage:
+        return ""
+    peak = is_peak(usage.get("ts"))
+    price = PRICES["peak" if peak else "off"]
+    hit = usage.get("hit") or 0
+    inp = usage.get("input") or 0
+    miss = max(inp - hit, 0)
+    out = usage.get("output") or 0
+    c_hit = hit * price["hit"] / 1e6
+    c_miss = miss * price["miss"] / 1e6
+    c_out = out * price["out"] / 1e6
+    total = c_hit + c_miss + c_out
+    pct = (inp + out) / CONTEXT_LIMIT * 100
+    pct_text = f"{pct:.1f}" if pct < 10 else f"{pct:.0f}"
+
+    def blk(title, unit, count, cost):
+        return (
+            '<div class="b"><div class="bt">%s</div>'
+            '<div class="br"><span>单价</span><span>%s 元 / 百万 tokens</span></div>'
+            '<div class="br"><span>用量</span><span>%s tokens</span></div>'
+            '<div class="br"><span>金额</span><span>%s 元</span></div></div>'
+            % (title, f"{unit:g}", f"{count:,}", _money(cost))
+        )
+
+    note = (
+        '<div class="note">空闲时段 价格减半，错峰使用可减少消耗</div>' if peak else ""
+    )
+    return (
+        '<details class="ds-usage">'
+        f'<summary title="本轮消耗">{ICONS["more"]}</summary>'
+        '<div class="p">'
+        f'<div class="h"><span class="t">本轮消耗额度</span><span class="m">{_money(total)} 元</span></div>'
+        f'<div class="sub">按{"高峰" if peak else "空闲"}时段价格计算</div>'
+        f"{note}"
+        + blk("输入 缓存命中", price["hit"], hit, c_hit)
+        + blk("输入 缓存未命中", price["miss"], miss, c_miss)
+        + blk("输出", price["out"], out, c_out)
+        + f'<div class="foot">截至本轮，对话长度已用 {pct_text}%</div>'
+        "</div></details>"
+    )
+
+
+def _copy_payload(text):
+    return base64.b64encode((text or "").encode("utf-8")).decode("ascii")
+
+
+PARENT_JS = r"""
+(function(){
+  var d = document;
+  if (d.__dsActReady) return;
+  d.__dsActReady = 1;
+  var dec = function (b) {
+    try {
+      var s = atob(b), a = new Uint8Array(s.length), i;
+      for (i = 0; i < s.length; i++) { a[i] = s.charCodeAt(i); }
+      return new TextDecoder('utf-8').decode(a);
+    } catch (e) { return b; }
+  };
+  var fb = function (t) {
+    var ta = d.createElement('textarea');
+    ta.value = t;
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    d.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    try { d.execCommand('copy'); } catch (e) {}
+    d.body.removeChild(ta);
+  };
+  var blink = function (t) {
+    t.classList.add('ok');
+    t.title = '已复制';
+    setTimeout(function () { t.classList.remove('ok'); t.title = '复制'; }, 1200);
+  };
+  var ss = window.speechSynthesis;
+  var voice = null, queue = [], pos = 0, node = null;
+  var pickVoice = function () {
+    if (!ss) return;
+    var vs = ss.getVoices() || [], i, lg;
+    for (i = 0; i < vs.length; i++) {
+      lg = (vs[i].lang || '').toLowerCase();
+      if (lg.indexOf('zh') === 0) { voice = vs[i]; return; }
+    }
+  };
+  if (ss) {
+    pickVoice();
+    ss.onvoiceschanged = function () { pickVoice(); };
+  }
+  var reset = function () {
+    var n = node;
+    node = null;
+    queue = [];
+    pos = 0;
+    d.__dsSpeakId = '';
+    if (n) { n.classList.remove('playing'); n.title = '朗读'; }
+  };
+  var next = function () {
+    if (pos >= queue.length) { reset(); return; }
+    var u = new SpeechSynthesisUtterance(queue[pos]);
+    u.lang = 'zh-CN';
+    u.rate = 1;
+    u.pitch = 1;
+    if (voice) { u.voice = voice; }
+    u.onend = function () { pos = pos + 1; next(); };
+    u.onerror = function () { reset(); };
+    ss.speak(u);
+  };
+  var toggle = function (k) {
+    if (!ss) return;
+    var id = k.getAttribute('data-speak-id') || '';
+    if (d.__dsSpeakId && d.__dsSpeakId === id) {
+      ss.cancel();
+      reset();
+      return;
+    }
+    ss.cancel();
+    reset();
+    var text = dec(k.getAttribute('data-speak') || '');
+    if (!text) return;
+    queue = text.match(/[^。！？!?\n]+[。！？!?\n]?/g) || [text];
+    pos = 0;
+    node = k;
+    d.__dsSpeakId = id;
+    k.classList.add('playing');
+    k.title = '停止朗读';
+    next();
+  };
+  d.addEventListener('click', function (e) {
+    var t = e.target.closest ? e.target.closest('[data-copy]') : null;
+    if (t) {
+      var txt = dec(t.getAttribute('data-copy') || '');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(function () { blink(t); }, function () { fb(txt); blink(t); });
+      } else {
+        fb(txt);
+        blink(t);
+      }
+      return;
+    }
+    var k = e.target.closest ? e.target.closest('[data-speak]') : null;
+    if (k) { toggle(k); }
+  });
+})();
+"""
+
+COPY_JS = """
+<script>(function(){
+  var p = window.parent, d = p.document;
+  if (!d.__dsActBound) {
+    d.__dsActBound = true;
+    var s = d.createElement('script');
+    s.textContent = %s;
+    d.body.appendChild(s);
+  }
+  var btns = d.querySelectorAll('.ds-speakbtn'), i;
+  for (i = 0; i < btns.length; i++) {
+    btns[i].classList.toggle('playing', (btns[i].getAttribute('data-speak-id') || '') === (d.__dsSpeakId || ''));
+  }
+})();</script>
+""" % json.dumps(PARENT_JS)
+
+
+def copy_js():
+    components.html(COPY_JS, height=0, width=0)
+
+
+def _toggle_feedback(chat_id, idx, want):
+    for c in st.session_state.get("chats") or []:
+        if c.get("id") == chat_id:
+            msgs = c.get("messages") or []
+            if 0 <= idx < len(msgs):
+                m = msgs[idx]
+                m["feedback"] = "" if (m.get("feedback") or "") == want else want
+            break
     save_chats()
-    st.session_state.pending = True
-    st.rerun()
+
+
+def _toggle_flag(key):
+    st.session_state[key] = not st.session_state[key]
+    st.session_state.scroll_bottom = True
+
+
+def render_assistant(chat, idx, m, store):
+    if m.get("reasoning"):
+        st.markdown(
+            '<details class="ds-think"><summary>思考过程</summary>'
+            '<div class="ds-think-body">%s</div></details>' % html.escape(m["reasoning"]),
+            unsafe_allow_html=True,
+        )
+    st.markdown(m["content"])
+    cols = st.columns(len(ACTIONS) + 1)
+    for col, (name, label, placeholder) in zip(cols, ACTIONS):
+        with col:
+            if name == "copy":
+                _body = (m.get("content") or "").strip()
+                if _body:
+                    st.markdown(
+                        '<div class="act-mark act-row act-copy"></div>'
+                        f'<span class="ds-copybtn" data-copy="{_copy_payload(_body)}" '
+                        f'title="复制">{ICONS["copy"]}</span>',
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    st.markdown(
+                        '<div class="act-mark act-row act-copy"></div>', unsafe_allow_html=True
+                    )
+                continue
+            if name == "speak":
+                if _body:
+                    st.markdown(
+                        '<div class="act-mark act-row act-speak"></div>'
+                        f'<span class="ds-copybtn ds-speakbtn" data-speak="{_copy_payload(_body)}" '
+                        f'data-speak-id="{chat["id"]}-{idx}" title="朗读">{ICONS["speak"]}</span>',
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    st.markdown(
+                        '<div class="act-mark act-row act-speak"></div>', unsafe_allow_html=True
+                    )
+                continue
+            if name in ("thumbup", "thumbdown"):
+                _want = "up" if name == "thumbup" else "down"
+                _on = " on" if (m.get("feedback") or "") == _want else ""
+                st.markdown(
+                    f'<div class="act-mark act-row act-{name}{_on}"></div>', unsafe_allow_html=True
+                )
+                st.button(
+                    label,
+                    key=f"act_{idx}_{name}",
+                    on_click=_toggle_feedback,
+                    args=(chat["id"], idx, _want),
+                )
+                continue
+            st.markdown(f'<div class="act-mark act-row act-{name}"></div>', unsafe_allow_html=True)
+            disabled = placeholder or (name == "regen" and bool(store.get(chat["id"])))
+            hit = st.button(label, key=f"act_{idx}_{name}", disabled=disabled)
+            if name == "regen" and hit:
+                st.session_state.regen_req = {"chat": chat["id"], "idx": idx}
+    with cols[-1]:
+        if m.get("usage"):
+            st.markdown(_usage_block(m["usage"]), unsafe_allow_html=True)
+        else:
+            st.markdown('<div class="act-mark act-row act-usage"></div>', unsafe_allow_html=True)
+
+
+@st.fragment
+def chat_stage():
+    chat = current_chat()
+    messages = chat["messages"]
+    store = job_store()
+
+    prompt = st.chat_input("给 DeepSeek 发送消息")
+    if prompt:
+        if not (st.session_state.api_key or "").strip():
+            st.session_state.settings_open = True
+            st.session_state.api_key_input = ""
+            st.toast("先填 DeepSeek API Key，再发消息")
+        elif store.get(chat["id"]):
+            st.toast("当前会话还在生成中，等它跑完再发")
+        else:
+            _new_msg = {"role": "user", "content": prompt}
+            _att_use = first_use_attachment(chat)
+            if _att_use:
+                _new_msg["attachment"] = {
+                    "name": _att_use.get("name"),
+                    "size": _att_use.get("size"),
+                    "sha1": _att_use.get("sha1"),
+                }
+            messages.append(_new_msg)
+            _renamed = chat["title"] == "新的对话"
+            if _renamed:
+                chat["title"] = prompt.strip().replace("\n", " ")[:16] or "新的对话"
+            save_chats()
+            start_job(chat, messages, (st.session_state.api_key or "").strip())
+            st.session_state.scroll_bottom = True
+            if _renamed:
+                st.session_state.title_dirty = True
+
+    if not messages:
+        st.markdown(
+            '<div class="ds-welcome">'
+            f"{ICONS['whale']}"
+            "<h1>我是 DeepSeek，很高兴见到你！</h1>"
+            "<p>有什么可以帮你的吗？</p>"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+
+    for idx, m in enumerate(messages):
+        if m["role"] == "user":
+            _inner = (m.get("content") or "").replace("\r\n", "\n")
+            _chip = msg_file_html(m["attachment"]) if m.get("attachment") else ""
+            st.markdown(
+                '<div class="ds-umsg"><div>%s%s</div></div>' % (_chip, html.escape(_inner)),
+                unsafe_allow_html=True,
+            )
+            continue
+
+        render_assistant(chat, idx, m, store)
+
+    _req = st.session_state.pop("regen_req", None)
+    if _req and _req.get("chat") == chat["id"] and messages and not store.get(chat["id"]):
+        _idx = min(_req.get("idx") or 0, len(messages) - 1)
+        _key = (st.session_state.api_key or "").strip()
+        if not _key:
+            st.warning("还没配置 API Key：点左下角「设置」填一下，或在本目录 .env 里写一行 DEEPSEEK_API_KEY=sk-...")
+        else:
+            del messages[_idx:]
+            save_chats()
+            st.session_state.scroll_bottom = True
+            start_job(chat, messages, _key)
+            _ctx = get_script_run_ctx()
+            if _ctx and _ctx.fragment_ids_this_run:
+                st.rerun(scope="fragment")
+            st.rerun(scope="app")
+
+    stream_job(chat, messages)
+
+    st.markdown('<div class="ds-disc">内容由 AI 生成，请仔细甄别</div>', unsafe_allow_html=True)
+
+    chip_left, chip_right = st.columns(2)
+    with chip_left:
+        st.markdown('<div class="chip-row chip-think"></div>', unsafe_allow_html=True)
+        st.button(
+            "深度思考",
+            key="chip_think",
+            type="primary" if st.session_state.think else "secondary",
+            on_click=_toggle_flag,
+            args=("think",),
+        )
+    with chip_right:
+        st.markdown('<div class="chip-search"></div>', unsafe_allow_html=True)
+        st.button(
+            "智能搜索",
+            key="chip_search",
+            type="primary" if st.session_state.search else "secondary",
+            on_click=_toggle_flag,
+            args=("search",),
+        )
+
+    st.markdown(f'<div class="ds-clip">{ICONS["clip"]}</div>', unsafe_allow_html=True)
+
+    st.markdown('<div class="upload-mark"></div>', unsafe_allow_html=True)
+
+    _att = chat.get("attachment") or {}
+
+    if _att:
+        st.markdown(
+            '<style>'
+            '[data-testid="stChatInput"]{height:188px!important;min-height:188px!important;}'
+            'textarea[data-testid="stChatInputTextArea"]{height:130px!important;min-height:130px!important;padding-top:76px!important;}'
+            '</style>',
+            unsafe_allow_html=True,
+        )
+        _att_name = _att.get("name") or "文档.pdf"
+        _ext = _att_name.rsplit(".", 1)[-1].upper() if "." in _att_name else "FILE"
+        st.markdown(
+            '<div class="ds-file-chip">'
+            f'<div class="ico">{DOC_ICON}</div>'
+            '<div class="txt">'
+            f'<div class="name">{html.escape(_att_name)}</div>'
+            f'<div class="meta">{_ext} {size_text(_att.get("size"))}</div>'
+            '</div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+        st.markdown('<div class="file-x-mark"></div>', unsafe_allow_html=True)
+        st.button(
+            "关闭",
+            key=f"remove_upload_{chat['id']}",
+            on_click=drop_attachment,
+            args=(chat,),
+        )
+
+    st.markdown('<div class="ds-bottombar"></div>', unsafe_allow_html=True)
+
+    copy_js()
+
+    if st.session_state.get("scroll_bottom"):
+        st.session_state.scroll_bottom = False
+        scroll_bottom()
+
+    if st.session_state.pop("title_dirty", False):
+        st.rerun(scope="app")
+
+
+chat_stage()

@@ -3,6 +3,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_classic.chains import ConversationChain
 from langchain_classic.memory import ConversationBufferMemory
 import os
+import json
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -10,6 +11,7 @@ def get_chat_response(prompt,memory,deepseek_api_key):
     llm = ChatDeepSeek(model='deepseek-flash',api_key=deepseek_api_key)
     chain=ConversationChain(llm=llm,memory=memory)
     response=chain.invoke({"input":prompt})
+    print(response)
     return response['response']
 
 if __name__ == "__main__":
